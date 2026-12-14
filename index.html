@@ -1,0 +1,226 @@
+<!DOCTYPE html>
+<html lang="zh-Hant"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>路線簡化 Route Generalization</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,"Noto Sans TC",sans-serif;background:#141a12;color:#edf3e8}
+header{padding:20px 16px 6px;max-width:1080px;margin:auto}h1{margin:0;font-size:clamp(24px,5vw,38px)}
+.sub{color:#a9bda0;margin:6px 0}.wrap{max-width:1080px;margin:auto;padding:12px 16px 28px;display:grid;gap:14px}
+@media(min-width:860px){.wrap{grid-template-columns:310px 1fr}}
+.card{background:#1d261b;border:1px solid #35482f;border-radius:14px;padding:16px}
+label{display:block;margin:12px 0 4px;color:#c4d6ba;font-size:14px}select,input[type=range]{width:100%}
+select,button{background:#10160f;color:#edf3e8;border:1px solid #47603e;border-radius:9px;padding:10px;font-size:15px}
+button{cursor:pointer;background:#3d7a2e;border-color:#5da34a;font-weight:700}button.alt{background:#2a3a26}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}.row button{flex:1}
+canvas{width:100%;height:auto;background:#0d120c;border-radius:10px;display:block}
+.stat{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:12px}.stat div{background:#10160f;border-radius:9px;padding:10px}
+.stat b{font-size:19px;display:block}.stat span{color:#93a98b;font-size:12px}
+.note{color:#a9bda0;font-size:13px;line-height:1.65}footer{max-width:1080px;margin:auto;padding:0 16px 26px;color:#84997b;font-size:13px;line-height:1.7}
+table{width:100%;border-collapse:collapse;font-size:13px;margin-top:10px}th,td{padding:6px 4px;border-bottom:1px solid #2c3d28;text-align:right}
+th:first-child,td:first-child{text-align:left}.ok{color:#8fe388}.bad{color:#ff9c8a}
+</style></head><body>
+<header><h1>🧭 路線簡化 Route Generalization</h1>
+<p class="sub">同一條路線，兩種簡化哲學：Douglas–Peucker 以「距離容忍」遞迴保留最遠點；Visvalingam–Whyatt 以「有效面積」逐一移除最不重要的點。比較頂點數與形狀誤差，並檢查拓樸（自我交錯）是否被破壞。</p></header>
+<div class="wrap">
+<section class="card">
+<label for="route">原始路線（合成）</label>
+<select id="route">
+<option value="coast">海岸線型（多彎折）</option>
+<option value="river">河川型（蜿蜒）</option>
+<option value="trail">登山步道型（髮夾彎）</option>
+<option value="loop">環狀路線型（近閉合）</option>
+</select>
+<label for="algo">簡化演算法</label>
+<select id="algo">
+<option value="dp">Douglas–Peucker</option>
+<option value="vw">Visvalingam–Whyatt</option>
+<option value="both">兩者疊加比較</option>
+</select>
+<label for="tol">容忍值 tolerance：<span id="tolVal">2.0</span></label>
+<input id="tol" type="range" min="0" max="12" step="0.1" value="2">
+<p class="note">DP 的容忍值是距離單位；VW 的容忍值換算為有效面積門檻（容忍值² / 2）。拖動滑桿即時重算。</p>
+<div class="row"><button id="regenBtn">🎲 換一條隨機路線</button></div>
+<div class="stat">
+<div><b id="origOut">—</b><span>原始頂點數</span></div>
+<div><b id="simpOut">—</b><span>簡化後頂點數</span></div>
+<div><b id="devOut">—</b><span>最大形狀偏差</span></div>
+<div><b id="topoOut">—</b><span>拓樸檢查（自我交錯）</span></div>
+</div>
+<table><thead><tr><th>演算法</th><th>頂點</th><th>壓縮率</th><th>最大偏差</th><th>交錯</th></tr></thead>
+<tbody id="cmpBody"></tbody></table>
+</section>
+<section class="card">
+<canvas id="map" width="720" height="460" aria-label="路線簡化畫布"></canvas>
+<p class="note"><span style="color:#7d8f74">━</span> 原始路線　<span style="color:#ffd166">━</span> Douglas–Peucker　<span style="color:#4cc9f0">━</span> Visvalingam–Whyatt　● 保留的頂點</p>
+<canvas id="chart" width="720" height="190" aria-label="頂點數與誤差比較圖"></canvas>
+<p class="note">上圖：掃描不同容忍值時「保留頂點數（橫軸）vs 最大偏差（縱軸）」的取捨曲線，越靠左下越好。DP 保證最大偏差 ≤ 容忍值；VW 則優先保留視覺上重要的彎折。</p>
+</section>
+</div>
+<footer>免責聲明：非營利教育用途，教學示意，示範資料非官方。本站路線皆為程式合成示範資料，不代表任何真實道路、海岸或步道；拓樸檢查僅計算線段自我交錯次數，為教學簡化。</footer>
+<script>
+"use strict";
+function seeded(seed){var s=seed>>>0;return function(){s=(s*1664525+1013904223)>>>0;return s/4294967296;};}
+function generateRoute(kind,seed){
+ var rnd=seeded(seed||42),pts=[],n=140,i,t;
+ if(kind==="river"){for(i=0;i<n;i++){t=i/(n-1);
+  pts.push({x:5+t*90,y:50+22*Math.sin(t*Math.PI*5)+8*Math.sin(t*Math.PI*13)+(rnd()-0.5)*3});}}
+ else if(kind==="trail"){for(i=0;i<n;i++){t=i/(n-1);
+  pts.push({x:8+t*84+10*Math.sin(t*Math.PI*8),y:88-t*76+4*Math.sin(t*Math.PI*21)+(rnd()-0.5)*2});}}
+ else if(kind==="loop"){for(i=0;i<n;i++){t=i/(n-1)*Math.PI*2;
+  var rad=30+9*Math.sin(t*3)+5*Math.sin(t*7)+(rnd()-0.5)*2;
+  pts.push({x:50+rad*Math.cos(t)*1.25,y:50+rad*Math.sin(t)*0.82});}}
+ else{for(i=0;i<n;i++){t=i/(n-1);
+  pts.push({x:4+t*92,y:52+16*Math.sin(t*Math.PI*3.2)+7*Math.sin(t*Math.PI*9)+3*Math.sin(t*Math.PI*23)+(rnd()-0.5)*2.4});}}
+ return pts;
+}
+function pointLineDistance(p,a,b){
+ var dx=b.x-a.x,dy=b.y-a.y,len2=dx*dx+dy*dy;
+ if(len2===0)return Math.hypot(p.x-a.x,p.y-a.y);
+ var t=Math.max(0,Math.min(1,((p.x-a.x)*dx+(p.y-a.y)*dy)/len2));
+ return Math.hypot(p.x-(a.x+t*dx),p.y-(a.y+t*dy));
+}
+/* Douglas-Peucker: recursively keep farthest point if beyond tolerance. */
+function douglasPeucker(points,tolerance){
+ if(points.length<=2||tolerance<=0)return points.slice();
+ var keep=new Array(points.length).fill(false);
+ keep[0]=keep[points.length-1]=true;
+ var stack=[[0,points.length-1]];
+ while(stack.length){
+  var seg=stack.pop(),first=seg[0],last=seg[1],maxD=0,maxI=-1;
+  for(var i=first+1;i<last;i++){
+   var d=pointLineDistance(points[i],points[first],points[last]);
+   if(d>maxD){maxD=d;maxI=i;}
+  }
+  if(maxI>0&&maxD>tolerance){keep[maxI]=true;stack.push([first,maxI],[maxI,last]);}
+ }
+ return points.filter(function(_,i){return keep[i];});
+}
+function triangleArea(a,b,c){
+ return Math.abs((b.x-a.x)*(c.y-a.y)-(c.x-a.x)*(b.y-a.y))/2;
+}
+/* Visvalingam-Whyatt: repeatedly remove point with smallest effective
+   triangle area while it is below minArea. Endpoints always kept. */
+function visvalingam(points,minArea){
+ if(points.length<=2||minArea<=0)return points.slice();
+ var pts=points.slice();
+ while(pts.length>2){
+  var minI=-1,minA=Infinity;
+  for(var i=1;i<pts.length-1;i++){
+   var a=triangleArea(pts[i-1],pts[i],pts[i+1]);
+   if(a<minA){minA=a;minI=i;}
+  }
+  if(minI<0||minA>=minArea)break;
+  pts.splice(minI,1);
+ }
+ return pts;
+}
+function maxDeviation(original,simplified){
+ if(!simplified.length)return Infinity;
+ if(simplified.length===1)return Math.max.apply(null,original.map(function(p){
+  return Math.hypot(p.x-simplified[0].x,p.y-simplified[0].y);}));
+ var m=0;
+ original.forEach(function(p){var best=Infinity;
+  for(var i=0;i<simplified.length-1;i++)
+   best=Math.min(best,pointLineDistance(p,simplified[i],simplified[i+1]));
+  m=Math.max(m,best);});
+ return m;
+}
+function segmentsIntersect(p1,p2,p3,p4){
+ function cross(o,a,b){return (a.x-o.x)*(b.y-o.y)-(a.y-o.y)*(b.x-o.x);}
+ var d1=cross(p3,p4,p1),d2=cross(p3,p4,p2),d3=cross(p1,p2,p3),d4=cross(p1,p2,p4);
+ return ((d1>0&&d2<0)||(d1<0&&d2>0))&&((d3>0&&d4<0)||(d3<0&&d4>0));
+}
+/* Topology preservation check: count self-intersections of the polyline
+   (non-adjacent segment pairs). 0 = topology preserved. */
+function countSelfIntersections(points){
+ var count=0,n=points.length;
+ var closed=n>2&&points[0].x===points[n-1].x&&points[0].y===points[n-1].y;
+ for(var i=0;i<n-1;i++)for(var j=i+2;j<n-1;j++){
+  if(closed&&i===0&&j===n-2)continue; /* first/last segments share the closing point */
+  if(segmentsIntersect(points[i],points[i+1],points[j],points[j+1]))count++;
+ }
+ return count;
+}
+function polylineLength(points){var L=0;
+ for(var i=1;i<points.length;i++)L+=Math.hypot(points[i].x-points[i-1].x,points[i].y-points[i-1].y);
+ return L;}
+function sweep(points){
+ var tols=[0.2,0.5,1,1.5,2,3,4,6,9,13];
+ return tols.map(function(t){
+  var dp=douglasPeucker(points,t),vw=visvalingam(points,t*t/2);
+  return{tolerance:t,
+   dp:{count:dp.length,deviation:maxDeviation(points,dp)},
+   vw:{count:vw.length,deviation:maxDeviation(points,vw)}};
+ });
+}
+/* ---- UI ---- */
+var seed=42,original=generateRoute("coast",seed);
+function $(id){return document.getElementById(id);}
+function currentResults(){
+ var tol=parseFloat($("tol").value);
+ var dp=douglasPeucker(original,tol),vw=visvalingam(original,tol*tol/2);
+ return{tol:tol,dp:dp,vw:vw};
+}
+function drawLine(ctx,pts,proj,color,width,dots){
+ ctx.strokeStyle=color;ctx.lineWidth=width;ctx.lineJoin="round";ctx.beginPath();
+ pts.forEach(function(p,i){var q=proj(p);if(i===0)ctx.moveTo(q.x,q.y);else ctx.lineTo(q.x,q.y);});
+ ctx.stroke();
+ if(dots){ctx.fillStyle=color;pts.forEach(function(p){var q=proj(p);
+  ctx.beginPath();ctx.arc(q.x,q.y,3,0,Math.PI*2);ctx.fill();});}
+}
+function draw(){
+ var res=currentResults(),algo=$("algo").value;
+ var cv=$("map");if(cv){var ctx=cv.getContext&&cv.getContext("2d");
+  if(ctx){ctx.clearRect(0,0,cv.width,cv.height);
+   var proj=function(p){return{x:20+p.x/100*(cv.width-40),y:16+p.y/100*(cv.height-32)};};
+   drawLine(ctx,original,proj,"rgba(150,170,140,.55)",2,false);
+   if(algo==="dp"||algo==="both")drawLine(ctx,res.dp,proj,"#ffd166",3,true);
+   if(algo==="vw"||algo==="both")drawLine(ctx,res.vw,proj,"#4cc9f0",3,true);
+  }}
+ drawChart();
+ var main=algo==="vw"?res.vw:res.dp;
+ var dev=maxDeviation(original,main),cross=countSelfIntersections(main);
+ $("origOut").textContent=String(original.length);
+ $("simpOut").textContent=String(main.length);
+ $("devOut").textContent=dev.toFixed(2);
+ $("topoOut").innerHTML=cross===0?'<span class="ok">✓ 無交錯</span>':'<span class="bad">✗ '+cross+' 處交錯</span>';
+ var rows=[["Douglas–Peucker",res.dp],["Visvalingam–Whyatt",res.vw]].map(function(r){
+  var pts=r[1],d=maxDeviation(original,pts),c=countSelfIntersections(pts);
+  return "<tr><td>"+r[0]+"</td><td>"+pts.length+"</td><td>"+
+   Math.round((1-pts.length/original.length)*100)+"%</td><td>"+d.toFixed(2)+
+   '</td><td class="'+(c===0?"ok":"bad")+'">'+c+"</td></tr>";}).join("");
+ $("cmpBody").innerHTML=rows;
+}
+function drawChart(){
+ var cv=$("chart");if(!cv)return;var ctx=cv.getContext&&cv.getContext("2d");if(!ctx)return;
+ ctx.clearRect(0,0,cv.width,cv.height);
+ var data=sweep(original);
+ var maxC=original.length,maxD=Math.max.apply(null,data.map(function(d){
+  return Math.max(d.dp.deviation,d.vw.deviation);}))*1.1||1;
+ function plot(key,color){ctx.strokeStyle=color;ctx.fillStyle=color;ctx.lineWidth=2.5;ctx.beginPath();
+  data.forEach(function(d,i){var x=44+d[key].count/maxC*(cv.width-70);
+   var y=cv.height-28-(d[key].deviation/maxD)*(cv.height-52);
+   if(i===0)ctx.moveTo(x,y);else ctx.lineTo(x,y);});ctx.stroke();
+  data.forEach(function(d){var x=44+d[key].count/maxC*(cv.width-70);
+   var y=cv.height-28-(d[key].deviation/maxD)*(cv.height-52);
+   ctx.beginPath();ctx.arc(x,y,3.5,0,Math.PI*2);ctx.fill();});}
+ ctx.strokeStyle="#3a4d34";ctx.lineWidth=1;ctx.beginPath();
+ ctx.moveTo(44,12);ctx.lineTo(44,cv.height-28);ctx.lineTo(cv.width-16,cv.height-28);ctx.stroke();
+ plot("dp","#ffd166");plot("vw","#4cc9f0");
+ ctx.font="12px system-ui";ctx.fillStyle="#ffd166";ctx.fillText("DP",52,24);
+ ctx.fillStyle="#4cc9f0";ctx.fillText("VW",84,24);
+ ctx.fillStyle="#93a98b";ctx.fillText("保留頂點數 →",cv.width-120,cv.height-8);
+ ctx.fillText("最大偏差 ↑",52,40);
+}
+$("route").addEventListener("change",function(){original=generateRoute(this.value,seed);draw();});
+$("algo").addEventListener("change",draw);
+$("tol").addEventListener("input",function(){$("tolVal").textContent=Number(this.value).toFixed(1);draw();});
+$("regenBtn").addEventListener("click",function(){seed+=137;
+ original=generateRoute($("route").value,seed);draw();});
+draw();
+window.__app={generateRoute:generateRoute,douglasPeucker:douglasPeucker,
+ visvalingam:visvalingam,maxDeviation:maxDeviation,pointLineDistance:pointLineDistance,
+ triangleArea:triangleArea,countSelfIntersections:countSelfIntersections,
+ segmentsIntersect:segmentsIntersect,polylineLength:polylineLength,sweep:sweep,
+ getOriginal:function(){return original;}};
+</script></body></html>
